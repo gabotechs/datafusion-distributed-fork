@@ -5,7 +5,9 @@ use crate::{NetworkBoundaryExt, NetworkShuffleExec};
 use datafusion::common::tree_node::{TreeNode, TreeNodeRecursion};
 use datafusion::common::{Result, internal_err};
 use datafusion::physical_plan::repartition::RepartitionExec;
-use datafusion::physical_plan::{ChildrenPropertiesMode, ExecutionPlan, ReplaceChildrenOptions};
+use datafusion::physical_plan::{
+    ChildrenPropertiesMode, ExecutionPlan, ReplaceChildrenOptions, replace_children_if_necessary,
+};
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
@@ -150,10 +152,7 @@ impl InjectNetworkBoundaryContext<'_> {
                 new_children
                     .push(self.propagate_task_count_until_network_boundaries(child, task_count)?);
             }
-            let plan = Arc::clone(plan).replace_children(
-                new_children,
-                ReplaceChildrenOptions::new(ChildrenPropertiesMode::Recompute),
-            )?;
+            let plan = replace_children_if_necessary(Arc::clone(plan), new_children)?;
             Ok(self.plan_with_task_count(plan, task_count))
         }
     }
