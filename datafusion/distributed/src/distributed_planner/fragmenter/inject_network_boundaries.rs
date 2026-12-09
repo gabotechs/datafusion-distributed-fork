@@ -143,10 +143,11 @@ pub(crate) async fn inject_network_boundaries(
     nb_builder: impl NetworkBoundaryBuilder + Send + Sync,
     session_cfg: &SessionConfig,
 ) -> Result<Arc<dyn ExecutionPlan>> {
+    let d_cfg = DistributedConfig::from_session_config(session_cfg)?;
     let ctx = InjectNetworkBoundaryContext {
         cfg: session_cfg,
-        d_cfg: DistributedConfig::from_session_config(session_cfg)?,
-        worker_resolver: WorkerResolverExtension::from_session_config(session_cfg),
+        max_tasks: resolve_max_tasks(d_cfg, session_cfg)?,
+        d_cfg,
         nb_builder: &nb_builder,
         task_counts: &Mutex::new(HashMap::new()),
         query_id: Uuid::new_v4(),
@@ -170,7 +171,9 @@ pub(crate) struct InjectNetworkBoundaryContext<'a> {
     pub(crate) d_cfg: &'a DistributedConfig,
 
     pub(super) cfg: &'a SessionConfig,
-    worker_resolver: Arc<WorkerResolverExtension>,
+    /// Max task slots per stage, resolved once per planning pass so that the
+    /// [crate::WorkerResolver] is not queried for every node in the plan.
+    max_tasks: usize,
     nb_builder: &'a (dyn NetworkBoundaryBuilder + Send + Sync),
     task_counts: &'a AnnotationHashMap,
     query_id: Uuid,
@@ -178,11 +181,8 @@ pub(crate) struct InjectNetworkBoundaryContext<'a> {
 }
 
 impl<'a> InjectNetworkBoundaryContext<'a> {
-    pub(crate) fn max_tasks(&self) -> Result<usize> {
-        Ok(match self.d_cfg.max_tasks_per_stage {
-            0 => self.worker_resolver.0.get_urls()?.len().max(1),
-            v => v,
-        })
+    pub(crate) fn max_tasks(&self) -> usize {
+        self.max_tasks
     }
 
     pub(super) fn set_task_count(
@@ -228,6 +228,17 @@ impl<'a> InjectNetworkBoundaryContext<'a> {
     fn fetch_add_stage_id(&self) -> usize {
         self.stage_id.fetch_add(1, Ordering::Acquire)
     }
+}
+
+fn resolve_max_tasks(d_cfg: &DistributedConfig, session_cfg: &SessionConfig) -> Result<usize> {
+    Ok(match d_cfg.max_tasks_per_stage {
+        0 => WorkerResolverExtension::from_session_config(session_cfg)
+            .0
+            .get_urls()?
+            .len()
+            .max(1),
+        v => v,
+    })
 }
 
 /// Identity key for a plan node. The pointer is only used as a hash-map key, never dereferenced,
@@ -356,7 +367,7 @@ async fn _inject_network_boundaries(
         ReplaceChildrenOptions::new(ChildrenPropertiesMode::Recompute),
     )?;
     // Cap the reconciled task count by the configured max-per-stage budget.
-    let max_tasks = nb_ctx.max_tasks()?;
+    let max_tasks = nb_ctx.max_tasks();
     if let Some(min) = task_count.get_min()
         && max_tasks < min.get()
     {
@@ -1422,10 +1433,11 @@ mod tests {
             .expect("failed to insert broadcasts");
         let plan = insert_children_isolator_unions(plan, session_config.options())
             .expect("failed to insert children isolator unions");
+        let d_cfg = DistributedConfig::from_config_options(session_config.options()).unwrap();
         let network_boundaries_ctx = InjectNetworkBoundaryContext {
             cfg: &session_config,
-            d_cfg: DistributedConfig::from_config_options(session_config.options()).unwrap(),
-            worker_resolver: WorkerResolverExtension::from_session_config(&session_config),
+            max_tasks: resolve_max_tasks(d_cfg, &session_config).unwrap(),
+            d_cfg,
             task_counts: &Mutex::new(HashMap::new()),
             query_id: Uuid::new_v4(),
             stage_id: &AtomicUsize::new(1),

@@ -95,7 +95,7 @@ impl NetworkBoundaryBuilder for DynamicPlanBuilder<'_> {
                 .output_partitioning()
                 .partition_count()
                 .max(1) as f64;
-        let compute_based_task_count = compute_based_task_count.min(nb_ctx.max_tasks()? as f64);
+        let compute_based_task_count = compute_based_task_count.min(nb_ctx.max_tasks() as f64);
         let task_count = nb_ctx
             .task_count(&input_stage.plan)?
             .merge(TaskCountAnnotation::soft(compute_based_task_count))?;
